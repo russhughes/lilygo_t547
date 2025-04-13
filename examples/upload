@@ -1,0 +1,12 @@
+#!/bin/sh
+
+cd hello
+mpremote cp -r hellofontlib :
+mpremote cp hello.py :
+cd ..
+mpremote cp bitmap.py :
+mpremote cp hershey.py :
+mpremote cp rect.py :
+mpremote cp jpg/jpg.py :
+mpremote cp jpg/freckles.jpg :
+mpremote cp proverbs/proverbs.py :

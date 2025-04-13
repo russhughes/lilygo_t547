@@ -1,0 +1,32 @@
+#!/bin/sh
+
+function conv {
+   ../../../utils/font2bitmap.py -s "Hello!" $1.ttf 64 >$2.py
+   mpy-cross -o ../hellofontlib/$2.mpy $2.py
+   rm $2.py
+}
+
+rm -Rf ../hellofontlib
+mkdir -p ../hellofontlib
+touch ../hellofontlib/__init__.py
+
+conv AbrilFatface-Regular AbrilFatface
+conv AmaticSC-Regular  AmaticSC
+conv Anton-Regular  Anton
+conv BarlowCondensed-Regular BarlowCondensed
+conv BebasNeue-Regular  BebasNeue
+conv BhuTukaExpandedOne-Regular BhuTukaExpandedOne
+conv ComforterBrush-Regular ComforterBrush
+conv Hubballi-Regular  Hubballi
+conv IndieFlower-Regular IndieFlower
+conv Lato-Regular  Lato
+conv LibreBaskerville-Regular LibreBaskerville
+conv Lobster-Regular  Lobster
+conv Oxygen-Regular  Oxygen
+conv Pacifico-Regular  Pacifico
+conv PermanentMarker-Regular PermanentMarker
+conv Praise-Regular  Praise
+conv Prompt-Regular  Prompt
+conv Roboto-Regular  Roboto
+conv ShadowsIntoLight-Regular ShadowsIntoLight
+conv SyneMono-Regular  SyneMono
