@@ -73,21 +73,23 @@ uses the upper four bits for 16 shades of gray.
 
 The firmware includes the [Hershey fonts](examples/hershey_fonts) and the
 [converted TrueType fonts](examples/truetype_fonts). The
-[Hello demo](examples/hello/hello.py) uses its own `hellofontlib` package. For
-a fresh setup, install `freetype-py` for the host Python used by
-`utils/font2bitmap.py`, put the MicroPython v1.29.0 `mpy-cross` on your
-`PATH`, and run these commands from the driver repository. The generator
-rebuilds the `hellofontlib` directory.
+[Hello demo](examples/hello/hello.py) comes with 20 font modules compiled for
+MicroPython 1.29.0. From the driver repository, copy the package to the board
+and run the demo.
 
 ```sh
-cd examples/hello/truetype-fonts
-bash make_hellofontlib
-cd ..
+cd examples/hello
 mpremote connect /dev/ttyACM0 fs cp -r hellofontlib :
 mpremote connect /dev/ttyACM0 run hello.py
 ```
 
 The demo runs continuously until interrupted.
+
+To regenerate the bundled modules, install `freetype-py` for the host Python
+used by `utils/font2bitmap.py` and put the MicroPython v1.29.0 `mpy-cross` on
+your `PATH`. Run `bash make_hellofontlib` from
+`examples/hello/truetype-fonts` to rebuild `hellofontlib`.
+[Hello font notices](examples/hello/truetype-fonts/FONT-NOTICES.txt)
 
 ## API
 

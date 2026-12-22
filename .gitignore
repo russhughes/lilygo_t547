@@ -1,4 +1,5 @@
 .vscode
 .history
 *.mpy
+!examples/hello/hellofontlib/*.mpy
 *~
