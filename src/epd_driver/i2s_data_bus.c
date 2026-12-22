@@ -1,12 +1,13 @@
 #include "i2s_data_bus.h"
 #include "display_ops.h"
-#include "driver/periph_ctrl.h"
-#if ESP_IDF_VERSION < (4, 0, 0) || ARDUINO_ARCH_ESP32
-#include "rom/lldesc.h"
-#else
+#include "esp_private/periph_ctrl.h"
 #include "esp32/rom/lldesc.h"
-#endif
 #include "esp_heap_caps.h"
+#include "esp_intr_alloc.h"
+#include "esp_rom_gpio.h"
+#include "soc/gpio_sig_map.h"
+#include "esp_private/gpio.h"
+#include "soc/io_mux_reg.h"
 #include "soc/i2s_reg.h"
 #include "soc/i2s_struct.h"
 #include "soc/rtc.h"
@@ -62,9 +63,9 @@ uint32_t dma_desc_addr() {
 static void gpio_setup_out(int gpio, int sig, bool invert) {
   if (gpio == -1)
     return;
-  PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[gpio], PIN_FUNC_GPIO);
+  gpio_func_sel(gpio, PIN_FUNC_GPIO);
   gpio_set_direction(gpio, GPIO_MODE_DEF_OUTPUT);
-  gpio_matrix_out(gpio, sig, invert, false);
+  esp_rom_gpio_connect_out_signal(gpio, sig, invert, false);
 }
 
 /// Resets "Start Pulse" signal when the current row output is done.
@@ -80,7 +81,7 @@ static void IRAM_ATTR i2s_int_hdl(void *arg) {
 }
 
 volatile uint8_t IRAM_ATTR *i2s_get_current_buffer() {
-  return current_buffer ? i2s_state.dma_desc_a->buf : i2s_state.dma_desc_b->buf;
+  return current_buffer ? i2s_state.buf_a : i2s_state.buf_b;
 }
 
 bool IRAM_ATTR i2s_is_busy() {
@@ -149,8 +150,22 @@ void i2s_gpio_detach() {
   gpio_set_direction(CKH, GPIO_MODE_INPUT);
 }
 
-void i2s_bus_init(uint32_t epd_row_width) {
-  i2s_gpio_attach();
+esp_err_t i2s_bus_init(uint32_t epd_row_width) {
+  current_buffer = 0;
+  output_done = true;
+
+  // Both DMA buffers start with no-op pixels, including the clock padding.
+  i2s_state.buf_a = heap_caps_calloc(1, epd_row_width / 4, MALLOC_CAP_DMA);
+  i2s_state.buf_b = heap_caps_calloc(1, epd_row_width / 4, MALLOC_CAP_DMA);
+  i2s_state.dma_desc_a = heap_caps_malloc(sizeof(lldesc_t), MALLOC_CAP_DMA);
+  i2s_state.dma_desc_b = heap_caps_malloc(sizeof(lldesc_t), MALLOC_CAP_DMA);
+  if (!i2s_state.buf_a || !i2s_state.buf_b || !i2s_state.dma_desc_a || !i2s_state.dma_desc_b) {
+    free(i2s_state.buf_a);
+    free(i2s_state.buf_b);
+    free((void *)i2s_state.dma_desc_a);
+    free((void *)i2s_state.dma_desc_b);
+    return ESP_ERR_NO_MEM;
+  }
 
   // store pin in global variable for use in interrupt.
   start_pulse_pin = STH;
@@ -186,8 +201,9 @@ void i2s_bus_init(uint32_t epd_row_width) {
   // (Smallest possible divider according to the spec).
   dev->sample_rate_conf.tx_bck_div_num = 2;
 
-  // Initialize Audio Clock (APLL) for 100 Mhz.
-  rtc_clk_apll_enable(1, 0, 0, 8, 0);
+  // Preserve the original APLL coefficients for the panel clock.
+  rtc_clk_apll_enable(true);
+  rtc_clk_apll_coeff_set(0, 0, 0, 8);
 
   // Set Audio Clock Dividers
   dev->clkm_conf.val = 0;
@@ -216,12 +232,6 @@ void i2s_bus_init(uint32_t epd_row_width) {
 
   dev->timing.val = 0;
 
-  // Allocate DMA descriptors
-  i2s_state.buf_a = heap_caps_malloc(epd_row_width / 4, MALLOC_CAP_DMA);
-  i2s_state.buf_b = heap_caps_malloc(epd_row_width / 4, MALLOC_CAP_DMA);
-  i2s_state.dma_desc_a = heap_caps_malloc(sizeof(lldesc_t), MALLOC_CAP_DMA);
-  i2s_state.dma_desc_b = heap_caps_malloc(sizeof(lldesc_t), MALLOC_CAP_DMA);
-
   // and fill them
   fill_dma_desc(i2s_state.dma_desc_a, i2s_state.buf_a, epd_row_width);
   fill_dma_desc(i2s_state.dma_desc_b, i2s_state.buf_b, epd_row_width);
@@ -230,7 +240,11 @@ void i2s_bus_init(uint32_t epd_row_width) {
   SET_PERI_REG_BITS(I2S_INT_ENA_REG(1), I2S_OUT_DONE_INT_ENA_V, 1,
                     I2S_OUT_DONE_INT_ENA_S);
   // register interrupt
-  esp_intr_alloc(ETS_I2S1_INTR_SOURCE, 0, i2s_int_hdl, 0, &gI2S_intr_handle);
+  esp_err_t err = esp_intr_alloc(ETS_I2S1_INTR_SOURCE, 0, i2s_int_hdl, NULL, &gI2S_intr_handle);
+  if (err != ESP_OK) {
+    i2s_deinit();
+    return err;
+  }
 
   // Reset FIFO/DMA
   dev->lc_conf.in_rst = 1;
@@ -260,16 +274,23 @@ void i2s_bus_init(uint32_t epd_row_width) {
   dev->int_ena.out_done = 1;
 
   dev->conf.tx_start = 0;
+  return ESP_OK;
 }
 
 void i2s_deinit() {
-  esp_intr_free(gI2S_intr_handle);
+  I2S1.int_ena.val = 0;
+  I2S1.conf.tx_start = 0;
+  I2S1.out_link.stop = 1;
+  if (gI2S_intr_handle != NULL) {
+    esp_intr_free(gI2S_intr_handle);
+    gI2S_intr_handle = NULL;
+  }
 
   free(i2s_state.buf_a);
   free(i2s_state.buf_b);
   free((void *)i2s_state.dma_desc_a);
   free((void *)i2s_state.dma_desc_b);
 
-  rtc_clk_apll_enable(0, 0, 0, 8, 0);
+  rtc_clk_apll_enable(false);
   periph_module_disable(PERIPH_I2S1_MODULE);
 }

@@ -6,11 +6,15 @@
 #include "rmt_pulse.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "xtensa/core-macros.h"
+#include "esp_cpu.h"
+#include "soc/gpio_struct.h"
+#include "esp_private/gpio.h"
+#include "soc/io_mux_reg.h"
 
 #include "config_reg_v2.h"
 
 static epd_config_register_t config_reg;
+static bool panel_powered;
 
 /*
  * Write bits directly using the registers.
@@ -25,9 +29,9 @@ inline static void fast_gpio_set_lo(gpio_num_t gpio_num) {
 }
 
 void IRAM_ATTR busy_delay(uint32_t cycles) {
-  volatile unsigned long counts = XTHAL_GET_CCOUNT() + cycles;
-  while (XTHAL_GET_CCOUNT() < counts) {
-  };
+  uint32_t start = esp_cpu_get_cycle_count();
+  while ((uint32_t)(esp_cpu_get_cycle_count() - start) < cycles) {
+  }
 }
 
 
@@ -41,12 +45,12 @@ inline static void IRAM_ATTR push_cfg_bit(bool bit) {
   gpio_set_level(CFG_CLK, 1);
 }
 
-void epd_base_init(uint32_t epd_row_width) {
+esp_err_t epd_base_init(uint32_t epd_row_width) {
 
   /* Power Control Output/Off */
-  PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[CFG_DATA], PIN_FUNC_GPIO);
-  PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[CFG_CLK], PIN_FUNC_GPIO);
-  PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[CFG_STR], PIN_FUNC_GPIO);
+  gpio_func_sel(CFG_DATA, PIN_FUNC_GPIO);
+  gpio_func_sel(CFG_CLK, PIN_FUNC_GPIO);
+  gpio_func_sel(CFG_STR, PIN_FUNC_GPIO);
   gpio_set_direction(CFG_DATA, GPIO_MODE_OUTPUT);
   gpio_set_direction(CFG_CLK, GPIO_MODE_OUTPUT);
   gpio_set_direction(CFG_STR, GPIO_MODE_OUTPUT);
@@ -55,31 +59,46 @@ void epd_base_init(uint32_t epd_row_width) {
   config_reg_init(&config_reg);
   push_cfg(&config_reg);
 
+  esp_err_t err = rmt_pulse_init(CKV);
+  if (err != ESP_OK) {
+    return err;
+  }
+
   // Setup I2S
   // add an offset off dummy bytes to allow for enough timing headroom
-  i2s_bus_init( epd_row_width + 32 );
-
-  rmt_pulse_init(CKV);
+  err = i2s_bus_init(epd_row_width + 32);
+  if (err != ESP_OK) {
+    rmt_pulse_deinit();
+  }
+  return err;
 }
 
 void epd_poweron() {
+  if (panel_powered) {
+    return;
+  }
   i2s_gpio_attach();
   cfg_poweron(&config_reg);
+  panel_powered = true;
 }
 
 void epd_poweroff() {
+  if (!panel_powered) {
+    return;
+  }
   cfg_poweroff(&config_reg);
   i2s_gpio_detach();
+  panel_powered = false;
+}
+
+bool epd_is_powered(void) {
+  return panel_powered;
 }
 
 void epd_base_deinit(){
   epd_poweroff();
   i2s_deinit();
-
-  config_reg.ep_stv = false;
-  config_reg.ep_mode = false;
-  config_reg.ep_output_enable = false;
-  push_cfg(&config_reg);
+  rmt_pulse_deinit();
 }
 
 void epd_start_frame() {
@@ -136,6 +155,8 @@ void IRAM_ATTR epd_output_row(uint32_t output_time_dus) {
 }
 
 void epd_end_frame() {
+  while (i2s_is_busy() || rmt_busy()) {
+  }
   config_reg.ep_stv = false;
   push_cfg(&config_reg);
   pulse_ckv_us(1, 1, true);

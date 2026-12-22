@@ -20,7 +20,7 @@
   }
 #endif
 
-const static int fb_size = EPD_WIDTH / 2 * EPD_HEIGHT;
+static const int fb_size = EPD_WIDTH / 2 * EPD_HEIGHT;
 
 uint8_t *epd_hl_get_framebuffer(t547_obj_t *self)
 {
@@ -33,7 +33,7 @@ enum EpdDrawError epd_hl_update_screen(t547_obj_t *self, enum EpdDrawMode mode, 
   return epd_hl_update_area(self, mode, temperature, epd_full_screen());
 }
 
-EpdRect _inverse_rotated_area(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
+static EpdRect inverse_rotated_area(int x, int y, int w, int h)
 {
   // If partial update uses full screen do not rotate anything
   if (!(x == 0 && y == 0 && EPD_WIDTH == w && EPD_HEIGHT == h))
@@ -71,19 +71,31 @@ EpdRect _inverse_rotated_area(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
   return rotated;
 }
 
+static void clear_panel(t547_obj_t *self)
+{
+  epd_clear();
+  memset(self->back_fb, 0xFF, fb_size);
+  self->panel_known = true;
+}
+
 enum EpdDrawError epd_hl_update_area(t547_obj_t *self, enum EpdDrawMode mode, int temperature, EpdRect area)
 {
   assert(self != NULL);
-  // Not right to rotate here since this copies part of buffer directly
 
   bool previously_white = false;
   bool previously_black = false;
-  // Check rotation FIX
-  EpdRect rotated_area = _inverse_rotated_area(area.x, area.y, area.width, area.height);
-  area.x = rotated_area.x;
-  area.y = rotated_area.y;
-  area.width = rotated_area.width;
-  area.height = rotated_area.height;
+  area = inverse_rotated_area(area.x, area.y, area.width, area.height);
+  if (area.x < 0 || area.y < 0 || area.width < 0 || area.height < 0)
+  {
+    return EPD_DRAW_INVALID_CROP;
+  }
+
+  // An e-paper panel retains its image across a reset. Establish a white
+  // baseline before comparing buffers, even when the first image is white.
+  if (!self->panel_known)
+  {
+    clear_panel(self);
+  }
 
   // FIXME: use crop information here, if available
   EpdRect diff_area = epd_difference_image_cropped(
@@ -112,6 +124,12 @@ enum EpdDrawError epd_hl_update_area(t547_obj_t *self, enum EpdDrawMode mode, in
   else
   {
     err = epd_draw_base(epd_full_screen(), self->difference_fb, diff_area, MODE_PACKING_1PPB_DIFFERENCE | mode, temperature, self->dirty_lines, self->waveform);
+  }
+
+  if (err != EPD_DRAW_SUCCESS)
+  {
+    self->panel_known = false;
+    return err;
   }
 
   for (int l = diff_area.y; l < diff_area.y + diff_area.height; l++)
@@ -143,11 +161,9 @@ void epd_hl_set_all_white(t547_obj_t *self)
   memset(self->front_fb, 0xFF, fb_size);
 }
 
-void epd_fullclear(t547_obj_t *self, int temperature)
+void epd_fullclear(t547_obj_t *self)
 {
   assert(self != NULL);
+  clear_panel(self);
   epd_hl_set_all_white(self);
-  enum EpdDrawError err = epd_hl_update_screen(self, MODE_GC16, temperature);
-  assert(err == EPD_DRAW_SUCCESS);
-  epd_clear();
 }

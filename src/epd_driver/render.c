@@ -1,6 +1,5 @@
 #include "display_ops.h"
 #include "epd_driver.h"
-#include "epd_driver.h"
 #include "epd_internals.h"
 #include "lut.h"
 #include "t547.h"
@@ -11,7 +10,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "xtensa/core-macros.h"
+#include "freertos/idf_additions.h"
 #include <string.h>
 
 inline int min(int x, int y) { return x < y ? x : y; }
@@ -21,16 +20,6 @@ const int clear_cycle_time = 12;
 
 const int DEFAULT_FRAME_TIME = 120;
 
-#define RTOS_ERROR_CHECK(x)   \
-  do                          \
-  {                           \
-    esp_err_t __err_rc = (x); \
-    if (__err_rc != pdPASS)   \
-    {                         \
-      abort();                \
-    }                         \
-  } while (0)
-
 #define CLEAR_BYTE 0B10101010
 #define DARK_BYTE 0B01010101
 
@@ -39,6 +28,32 @@ static QueueHandle_t output_queue;
 
 static OutputParams fetch_params;
 static OutputParams feed_params;
+static TaskHandle_t fetch_task;
+static TaskHandle_t feed_task;
+
+static void release_render_tasks(void)
+{
+  if (fetch_task != NULL)
+    vTaskDelete(fetch_task);
+  if (feed_task != NULL)
+    vTaskDelete(feed_task);
+  if (output_queue != NULL)
+    vQueueDelete(output_queue);
+  if (fetch_params.done_smphr != NULL)
+    vSemaphoreDelete(fetch_params.done_smphr);
+  if (fetch_params.start_smphr != NULL)
+    vSemaphoreDelete(fetch_params.start_smphr);
+  if (feed_params.done_smphr != NULL)
+    vSemaphoreDelete(feed_params.done_smphr);
+  if (feed_params.start_smphr != NULL)
+    vSemaphoreDelete(feed_params.start_smphr);
+
+  fetch_task = NULL;
+  feed_task = NULL;
+  output_queue = NULL;
+  fetch_params = (OutputParams){0};
+  feed_params = (OutputParams){0};
+}
 
 void epd_push_pixels(EpdRect area, short time, int color)
 {
@@ -257,21 +272,14 @@ void epd_clear_area_cycles(EpdRect area, int cycles, int cycle_time)
 
 void epd_init(t547_obj_t *self, enum EpdInitOptions options)
 {
-  gpio_hold_dis(CKH); // freeing CKH after wakeup
-  epd_base_init(EPD_WIDTH);
-
   size_t lut_size;
   if (options & EPD_LUT_1K)
     lut_size = 1 << 10;
   else
     lut_size = 1 << 16;
 
-  if (self->conversion_lut)
-    m_free(self->conversion_lut);
-
-  self->conversion_lut = m_malloc(lut_size);
   if (self->conversion_lut == NULL)
-    mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("out of memory allocating LUT"));
+    self->conversion_lut = m_malloc(lut_size);
 
   fetch_params.conversion_lut = self->conversion_lut;
   fetch_params.conversion_lut_size = lut_size;
@@ -284,12 +292,6 @@ void epd_init(t547_obj_t *self, enum EpdInitOptions options)
   feed_params.done_smphr = xSemaphoreCreateBinary();
   feed_params.start_smphr = xSemaphoreCreateBinary();
 
-  RTOS_ERROR_CHECK(xTaskCreatePinnedToCore(
-    (void (*)(void *))provide_out, "epd_fetch", 1 << 12, &fetch_params, 1, NULL, 1));
-
-  RTOS_ERROR_CHECK(xTaskCreatePinnedToCore(
-    (void (*)(void *))feed_display, "epd_feed", 1 << 12, &feed_params, 1, NULL, 1));
-
   int queue_len = 32;
   if (options & EPD_FEED_QUEUE_32)
   {
@@ -300,11 +302,29 @@ void epd_init(t547_obj_t *self, enum EpdInitOptions options)
     queue_len = 8;
   }
   output_queue = xQueueCreate(queue_len, EPD_WIDTH);
+  if (output_queue == NULL || fetch_params.done_smphr == NULL || fetch_params.start_smphr == NULL ||
+      feed_params.done_smphr == NULL || feed_params.start_smphr == NULL ||
+      xTaskCreatePinnedToCore((TaskFunction_t)provide_out, "epd_fetch", 1 << 12,
+                             &fetch_params, 1, &fetch_task, 1) != pdPASS ||
+      xTaskCreatePinnedToCore((TaskFunction_t)feed_display, "epd_feed", 1 << 12,
+                             &feed_params, 1, &feed_task, 1) != pdPASS)
+  {
+    release_render_tasks();
+    mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("cannot allocate display tasks"));
+  }
+
+  gpio_hold_dis(CKH); // Free CKH after deep sleep.
+  esp_err_t err = epd_base_init(EPD_WIDTH);
+  if (err != ESP_OK)
+  {
+    release_render_tasks();
+    mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("display init failed (%d)"), err);
+  }
 }
 
 void epd_deinit()
 {
-  // FIXME: deinit processes
+  release_render_tasks();
   epd_base_deinit();
 }
 

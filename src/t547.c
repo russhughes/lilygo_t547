@@ -12,6 +12,7 @@
 #include "tjpgd.h"
 
 #include "epd_driver.h"
+#include "display_ops.h"
 #include "t547.h"
 #include "epd_highlevel.h"
 
@@ -19,35 +20,62 @@
 // Method Implementations
 //
 
+// The GC finaliser releases the hardware when this object is collected or the VM resets.
+static t547_obj_t *active_display;
+
+static t547_obj_t *t547_require_init(mp_obj_t obj) {
+	t547_obj_t *self = MP_OBJ_TO_PTR(obj);
+	if (self != active_display) {
+		mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("display is not initialized"));
+	}
+	return self;
+}
+
+static void t547_require_power(void) {
+	if (!epd_is_powered()) {
+		mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("display is powered off"));
+	}
+}
+
 // @method init()
 // @desc Initialize the ePaper display. This method must be called before any other method.
 
-STATIC mp_obj_t t547_init(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_init(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 
+	if (active_display == self) {
+		return mp_const_none;
+	}
+	if (active_display != NULL) {
+		mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("display is already in use"));
+	}
 	epd_init(self, EPD_LUT_64K | EPD_FEED_QUEUE_32);
 	epd_set_rotation(EPD_ROT_LANDSCAPE);
+	self->panel_known = false;
+	active_display = self;
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_init_obj, 1, 2, t547_init);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_init_obj, 1, 2, t547_init);
 
 // @method deinit()
 // @desc deinitialize the ePaper display
 
-STATIC mp_obj_t t547_deinit(mp_obj_t self_in) {
-	// t547_obj_t *self = MP_OBJ_TO_PTR(self_in);
-	epd_deinit();
+static mp_obj_t t547_deinit(mp_obj_t self_in) {
+	if (MP_OBJ_TO_PTR(self_in) == active_display) {
+		epd_deinit();
+		active_display = NULL;
+	}
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_1(t547_deinit_obj, t547_deinit);
+static MP_DEFINE_CONST_FUN_OBJ_1(t547_deinit_obj, t547_deinit);
 
 // @method power(state)
 // @desc Enable or disable display power supply.
 // @parm state(bool): True to enable power, False to disable.
 
-STATIC mp_obj_t t547_power(mp_obj_t self_in, mp_obj_t state) {
-	// t547_obj_t *self = MP_OBJ_TO_PTR(self_in);
+static mp_obj_t t547_power(mp_obj_t self_in, mp_obj_t state) {
+	t547_require_init(self_in);
 	if (mp_obj_is_true(state)) {
 		epd_poweron();
 	} else {
@@ -56,13 +84,13 @@ STATIC mp_obj_t t547_power(mp_obj_t self_in, mp_obj_t state) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_2(t547_power_obj, t547_power);
+static MP_DEFINE_CONST_FUN_OBJ_2(t547_power_obj, t547_power);
 
 // @method rotation(state)
 // @desc Set display rotation.
 // @parm rotation(int): ROT_LANDSCAPE, ROT_PORTRAIT, INVERTED_LANDSCAPE, INVERTED_PORTRAIT
 
-STATIC mp_obj_t t547_rotation(mp_obj_t self_in, mp_obj_t rotation_in) {
+static mp_obj_t t547_rotation(mp_obj_t self_in, mp_obj_t rotation_in) {
 	// t547_obj_t *self = MP_OBJ_TO_PTR(self_in);
 	int rotation = mp_obj_get_int(rotation_in);
 
@@ -70,74 +98,86 @@ STATIC mp_obj_t t547_rotation(mp_obj_t self_in, mp_obj_t rotation_in) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_2(t547_rotation_obj, t547_rotation);
+static MP_DEFINE_CONST_FUN_OBJ_2(t547_rotation_obj, t547_rotation);
 
 // @method width()
 // @desc Return logical display width.
 // @ret(int): logical display width
 
-STATIC mp_obj_t t547_width(mp_obj_t self_in) {
+static mp_obj_t t547_width(mp_obj_t self_in) {
 	return mp_obj_new_int(epd_rotated_display_width());
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_1(t547_width_obj, t547_width);
+static MP_DEFINE_CONST_FUN_OBJ_1(t547_width_obj, t547_width);
 
 // @method height()
 // @desc Return logical display height.
 // @ret(int): logical display height
 
-STATIC mp_obj_t t547_height(mp_obj_t self_in) {
+static mp_obj_t t547_height(mp_obj_t self_in) {
 	return mp_obj_new_int(epd_rotated_display_height());
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_1(t547_height_obj, t547_height);
+static MP_DEFINE_CONST_FUN_OBJ_1(t547_height_obj, t547_height);
 
-// @method push(color, time)
+// @method push(time, color)
 // @desc Push pixel of given color directly to the display
 // @parm color: Color to push to the display
 // @param time: pulse time in microseconds
 
-STATIC mp_obj_t t547_push(size_t n_args, const mp_obj_t *args) {
-	// t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
+static mp_obj_t t547_push(size_t n_args, const mp_obj_t *args) {
+	t547_obj_t *self = t547_require_init(args[0]);
+	t547_require_power();
 	int time = mp_obj_get_int(args[1]);
 	int color = mp_obj_get_int(args[2]);
 
+	if (time < 1 || time > 3276 || color < 0 || color > 3) {
+		mp_raise_ValueError(MP_ERROR_TEXT("invalid pulse time or color"));
+	}
 	epd_push_pixels(epd_full_screen(), time, color);
+	self->panel_known = false;
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_push_obj, 1, 3, t547_push);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_push_obj, 3, 3, t547_push);
 
 // @method clear()
 // @desc Clear the entire screen.
 
-STATIC mp_obj_t t547_clear(size_t n_args, const mp_obj_t *args) {
-	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
-	epd_fullclear(self, self->temp);
+static mp_obj_t t547_clear(size_t n_args, const mp_obj_t *args) {
+	t547_obj_t *self = t547_require_init(args[0]);
+	bool was_powered = epd_is_powered();
+	if (!was_powered) {
+		epd_poweron();
+	}
+	epd_fullclear(self);
+	if (!was_powered) {
+		epd_poweroff();
+	}
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_clear_obj, 1, 7, t547_clear);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_clear_obj, 1, 7, t547_clear);
 
-// @method show({x, y, w, h})
+// @method show([mode[, x, y, width, height]])
 // @desc Display framebuffer or area of the framebuffer on the screen.
-// @param draw_mode: The draw mode to use. (default: MODE_GC16)
+// @param mode: Waveform to use. Defaults to MODE_GL16.
 // @param x: X coordinate of the top left corner of the display area to show.
 // @param y: Y coordinate of the top left corner of the display area to show.
 // @param w: Width of the display area to show.
 // @param h: Height of the display area to show.
 //
-// @info draw_mode: (default: MODE_GL16)
 // @info   - MODE_GC16: Go from any grayscale value to another with a flashing update.
 // @info   - MODE_GL16: Go from any grayscale value to another with a non-flashing update.
 // @ret(int): EpdDrawError Code
 
-STATIC mp_obj_t t547_show(size_t n_args, const mp_obj_t *args) {
-	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
+static mp_obj_t t547_show(size_t n_args, const mp_obj_t *args) {
+	t547_obj_t *self = t547_require_init(args[0]);
+	t547_require_power();
 	int draw_mode = MODE_GL16;
 	if (n_args > 1) {
 		if (mp_obj_is_integer(args[1])) {
 			draw_mode = mp_obj_get_int(args[1]);
 		} else {
-			mp_raise_ValueError("Invalid mode");
+			mp_raise_ValueError(MP_ERROR_TEXT("Invalid mode"));
 		}
 	}
 
@@ -151,7 +191,7 @@ STATIC mp_obj_t t547_show(size_t n_args, const mp_obj_t *args) {
 
 	return mp_obj_new_int(epd_hl_update_area(self, draw_mode, self->temp, area));
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_show_obj, 1, 6, t547_show);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_show_obj, 1, 6, t547_show);
 
 // @method pixel(x, y, color)
 // @desc Draw a pixel in the framebuffer.
@@ -159,7 +199,7 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_show_obj, 1, 6, t547_show);
 // @param y: Vertical position in pixels.
 // @param color: The gray value of the line (0-255);
 
-STATIC mp_obj_t t547_pixel(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_pixel(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 	int x = mp_obj_get_int(args[1]);
 	int y = mp_obj_get_int(args[2]);
@@ -169,7 +209,7 @@ STATIC mp_obj_t t547_pixel(size_t n_args, const mp_obj_t *args) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_pixel_obj, 4, 4, t547_pixel);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_pixel_obj, 4, 4, t547_pixel);
 
 
 // @method hline(x, y, length, color)
@@ -181,7 +221,7 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_pixel_obj, 4, 4, t547_pixel);
 //
 // void epd_draw_hline(int x, int y, int length, uint8_t color, uint8_t *framebuffer);
 
-STATIC mp_obj_t t547_hline(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_hline(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 	mp_int_t x = mp_obj_get_int(args[1]);
 	mp_int_t y = mp_obj_get_int(args[2]);
@@ -192,7 +232,7 @@ STATIC mp_obj_t t547_hline(size_t n_args, const mp_obj_t *args) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_hline_obj, 5, 5, t547_hline);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_hline_obj, 5, 5, t547_hline);
 
 // @method vline(x, y, length, color)
 // @desc Draw a vertical line to the framebuffer.
@@ -204,7 +244,7 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_hline_obj, 5, 5, t547_hline);
 //
 // void epd_draw_vline(int x, int y, int length, uint8_t color, uint8_t *framebuffer);
 
-STATIC mp_obj_t t547_vline(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_vline(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 	mp_int_t x = mp_obj_get_int(args[1]);
 	mp_int_t y = mp_obj_get_int(args[2]);
@@ -215,7 +255,7 @@ STATIC mp_obj_t t547_vline(size_t n_args, const mp_obj_t *args) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_vline_obj, 5, 5, t547_vline);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_vline_obj, 5, 5, t547_vline);
 
 // @method draw_circle(x, y, radius, color)
 // @desc Draw a circle with given center and radius
@@ -226,7 +266,7 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_vline_obj, 5, 5, t547_vline);
 //
 // void epd_draw_circle(int x, int y, int r, uint8_t color, uint8_t *framebuffer);
 
-STATIC mp_obj_t t547_circle(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_circle(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 	mp_int_t x = mp_obj_get_int(args[1]);
 	mp_int_t y = mp_obj_get_int(args[2]);
@@ -237,7 +277,7 @@ STATIC mp_obj_t t547_circle(size_t n_args, const mp_obj_t *args) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_circle_obj, 5, 5, t547_circle);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_circle_obj, 5, 5, t547_circle);
 
 // @method fill_circle(x, y, radius, color )
 // @desc Draw a circle with fill with given center and radius
@@ -248,7 +288,7 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_circle_obj, 5, 5, t547_circle);
 //
 // void epd_fill_circle(int x, int y, int r, uint8_t color, uint8_t *framebuffer);
 
-STATIC mp_obj_t t547_fill_circle(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_fill_circle(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 	mp_int_t x = mp_obj_get_int(args[1]);
 	mp_int_t y = mp_obj_get_int(args[2]);
@@ -259,7 +299,7 @@ STATIC mp_obj_t t547_fill_circle(size_t n_args, const mp_obj_t *args) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_fill_circle_obj, 5, 5, t547_fill_circle);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_fill_circle_obj, 5, 5, t547_fill_circle);
 
 // @method draw_rect(x, y, width, height, color)
 // @desc Draw a rectanle with no fill color
@@ -271,7 +311,7 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_fill_circle_obj, 5, 5, t547_fill
 //
 // void epd_draw_rect(int x, int y, int w, int h, uint8_t color, uint8_t *framebuffer);
 
-STATIC mp_obj_t t547_rect(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_rect(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 
 	EpdRect area = {0, 0, EPD_WIDTH, EPD_HEIGHT};
@@ -285,7 +325,7 @@ STATIC mp_obj_t t547_rect(size_t n_args, const mp_obj_t *args) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_rect_obj, 6, 6, t547_rect);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_rect_obj, 6, 6, t547_rect);
 
 // @method fill_rect(x, y, width, height, color)
 // @desc Draw a rectangle with fill color
@@ -297,7 +337,7 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_rect_obj, 6, 6, t547_rect);
 //
 // void epd_fill_rect(int x, int y, int w, int h, uint8_t color, uint8_t *framebuffer);
 
-STATIC mp_obj_t t547_fill_rect(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_fill_rect(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 
 	EpdRect area = {0, 0, EPD_WIDTH, EPD_HEIGHT};
@@ -311,7 +351,7 @@ STATIC mp_obj_t t547_fill_rect(size_t n_args, const mp_obj_t *args) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_fill_rect_obj, 6, 6, t547_fill_rect);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_fill_rect_obj, 6, 6, t547_fill_rect);
 
 // @line(x0, y0, x1, y1, color)
 // @desc Draw a line from x0, y0 to x1, y1 with given color
@@ -323,7 +363,7 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_fill_rect_obj, 6, 6, t547_fill_r
 //
 // void epd_draw_line(int x0, int y0, int x1, int y1, uint8_t color, uint8_t *framebuffer);
 
-STATIC mp_obj_t t547_line(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_line(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 	mp_int_t x0 = mp_obj_get_int(args[1]);
 	mp_int_t y0 = mp_obj_get_int(args[2]);
@@ -335,7 +375,7 @@ STATIC mp_obj_t t547_line(size_t n_args, const mp_obj_t *args) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_line_obj, 6, 6, t547_line);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_line_obj, 6, 6, t547_line);
 
 // @method draw_triangle(x0, y0, x1, y1, x2, y3, color)
 // @desc Draw a triangle with no fill color
@@ -349,7 +389,7 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_line_obj, 6, 6, t547_line);
 //
 // void epd_draw_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint8_t color, uint8_t *framebuffer);
 
-STATIC mp_obj_t t547_triangle(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_triangle(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 	mp_int_t x0 = mp_obj_get_int(args[1]);
 	mp_int_t y0 = mp_obj_get_int(args[2]);
@@ -363,7 +403,7 @@ STATIC mp_obj_t t547_triangle(size_t n_args, const mp_obj_t *args) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_triangle_obj, 8, 8, t547_triangle);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_triangle_obj, 8, 8, t547_triangle);
 
 // @method fill_triangle(x0, y0, x1, y1, x2, y3, color)
 // @desc Draw a triangle with color fill
@@ -377,7 +417,7 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_triangle_obj, 8, 8, t547_triangl
 //
 // void epd_fill_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint8_t color, uint8_t *framebuffer);
 
-STATIC mp_obj_t t547_fill_triangle(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_fill_triangle(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 	mp_int_t x0 = mp_obj_get_int(args[1]);
 	mp_int_t y0 = mp_obj_get_int(args[2]);
@@ -391,7 +431,7 @@ STATIC mp_obj_t t547_fill_triangle(size_t n_args, const mp_obj_t *args) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_fill_triangle_obj, 8, 8, t547_fill_triangle);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_fill_triangle_obj, 8, 8, t547_fill_triangle);
 
 // @method copy_bitmap(bitmnap, x, y, width, height)
 // @desc Copy bitmap to the framebuffer at location x, y
@@ -403,7 +443,7 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_fill_triangle_obj, 8, 8, t547_fi
 //
 // epd_copy_to_framebuffer(EpdRect image_area, const uint8_t *image_data, uint8_t *framebuffer) {
 
-STATIC mp_obj_t t547_copy_bitmap(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_copy_bitmap(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 
 	mp_buffer_info_t bitmap_info;
@@ -420,12 +460,12 @@ STATIC mp_obj_t t547_copy_bitmap(size_t n_args, const mp_obj_t *args) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_copy_bitmap_obj, 6, 6, t547_copy_bitmap);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_copy_bitmap_obj, 6, 6, t547_copy_bitmap);
 
-STATIC uint32_t bs_bit = 0;
+static uint32_t bs_bit = 0;
 uint8_t *bitmap_data = NULL;
 
-STATIC uint8_t get_color(uint8_t bpp) {
+static uint8_t get_color(uint8_t bpp) {
 	uint8_t color = 0;
 	int i;
 
@@ -443,7 +483,7 @@ STATIC uint8_t get_color(uint8_t bpp) {
 // @param s(string): String to use
 // @ret (int): pixel width
 
-STATIC mp_obj_t t547_write_len(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_write_len(size_t n_args, const mp_obj_t *args) {
 	mp_obj_module_t *font = MP_OBJ_TO_PTR(args[1]);
 	mp_obj_dict_t *dict = MP_OBJ_TO_PTR(font->globals);
 	mp_obj_t widths_data_buff = mp_obj_dict_get(dict, MP_OBJ_NEW_QSTR(MP_QSTR_WIDTHS));
@@ -481,7 +521,7 @@ STATIC mp_obj_t t547_write_len(size_t n_args, const mp_obj_t *args) {
 
 	return mp_obj_new_int(print_width);
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_write_len_obj, 3, 3, t547_write_len);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_write_len_obj, 3, 3, t547_write_len);
 
 
 // @method write(font, string, x, y[, fg, bg])
@@ -495,7 +535,7 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_write_len_obj, 3, 3, t547_write_
 // @param fg(optinal int): color to use as forground color, or TRANSPARENT
 // @param bg(optinal int): color to use as background color, or TRANSPARENT
 
-STATIC mp_obj_t t547_write(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_write(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 	mp_obj_module_t *font = MP_OBJ_TO_PTR(args[1]);
 
@@ -576,15 +616,15 @@ STATIC mp_obj_t t547_write(size_t n_args, const mp_obj_t *args) {
 
 	return mp_obj_new_int(print_width);
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_write_obj, 5, 9, t547_write);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_write_obj, 5, 9, t547_write);
 
-// @method draw_len(font, s)
+// @method draw_len(font, s[, scale])
 // @desc Returns the pixel width of the string if written using the specified hershey font.
 // @param font(hershey_module): Hershey font module to use
 // @param s(string): String to draw
 // @ret (int): pixel width
 
-STATIC mp_obj_t t547_draw_len(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_draw_len(size_t n_args, const mp_obj_t *args) {
 	char single_char_s[] = {0, 0};
 	const char *s;
 
@@ -635,9 +675,9 @@ STATIC mp_obj_t t547_draw_len(size_t n_args, const mp_obj_t *args) {
 
 	return mp_obj_new_int((int) (print_width * scale));
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_draw_len_obj, 3, 4, t547_draw_len);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_draw_len_obj, 3, 4, t547_draw_len);
 
-// @method draw(font, string, x, y[, fg])
+// @method draw(font, string, x, y[, fg[, scale]])
 // @desc Draw string to framebuffer using a Hershey font module starting at x, y,
 // @ optionally using fg as foreground color.
 // @param font(hershey_module): Hershey Font module to use
@@ -646,7 +686,7 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_draw_len_obj, 3, 4, t547_draw_le
 // @param y(int): Row to start writing bottom edge of character.
 // @param fg(optinal int): color to use as forground color.
 
-STATIC mp_obj_t t547_draw(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_draw(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 	char single_char_s[] = {0, 0};
 	const char *s;
@@ -740,7 +780,7 @@ STATIC mp_obj_t t547_draw(size_t n_args, const mp_obj_t *args) {
 
 	return mp_const_none;
 }
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_draw_obj, 5, 7, t547_draw);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_draw_obj, 5, 7, t547_draw);
 
 //
 // jpg routines
@@ -854,19 +894,15 @@ static int out_slow( // 1:Ok, 0:Aborted
 	return 1; // Continue to decompress
 }
 
-// @module jpg(filename, x ,y [, mode])
-// @desc Draw jpg from a file at x, y using FAST mode or SLOW mode
-// @param filename(ste): Filename of the jpg file
-// @param x(int): Beginning column for the left edge of the jpg
-// @param y(int): Beginning Row for the top eddge of the jpg
-// @param mode(int): FAST or SLOW mode, FAST mode is the default and requires memory to be allocated
-// @ equal to the uncompressed size of the jpg bitmap + 3800 bytes. The SLOW method will draw the
-// @ image a piece at a time using the Minimum Coded Unit (MCU, typically a multiple of 8x8) of the
-// @ image and requires memory to be allocated for the uncompressed bitmap size of the Minimum Coded
-// @ Unit + 3800 bytes.
+// @method jpg(filename, x, y[, mode])
+// @desc Decode a JPEG into the framebuffer in grayscale.
+// @param filename(str): Path to the JPEG file.
+// @param x(int): Left edge of the image in pixels.
+// @param y(int): Top edge of the image in pixels.
+// @param mode(int): FAST (default) or SLOW. Both use a 3,800-byte decoder
+// @ work buffer and write one decoded block at a time.
 
-
-STATIC mp_obj_t t547_jpg(size_t n_args, const mp_obj_t *args) {
+static mp_obj_t t547_jpg(size_t n_args, const mp_obj_t *args) {
 	t547_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 
 	const char *filename = mp_obj_str_get_str(args[1]);
@@ -920,15 +956,16 @@ STATIC mp_obj_t t547_jpg(size_t n_args, const mp_obj_t *args) {
 	return mp_const_none;
 }
 
-STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_jpg_obj, 4, 5, t547_jpg);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_jpg_obj, 4, 5, t547_jpg);
 
 //
 // Module Implementation
 //
 
-STATIC const mp_rom_map_elem_t t547_locals_dict_table[] = {
+static const mp_rom_map_elem_t t547_locals_dict_table[] = {
 	{MP_ROM_QSTR(MP_QSTR_init), MP_ROM_PTR(&t547_init_obj)},
 	{MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&t547_deinit_obj)},
+	{MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&t547_deinit_obj)},
 	{MP_ROM_QSTR(MP_QSTR_power), MP_ROM_PTR(&t547_power_obj)},
 	{MP_ROM_QSTR(MP_QSTR_rotation), MP_ROM_PTR(&t547_rotation_obj)},
 	{MP_ROM_QSTR(MP_QSTR_width), MP_ROM_PTR(&t547_width_obj)},
@@ -968,21 +1005,20 @@ STATIC const mp_rom_map_elem_t t547_locals_dict_table[] = {
 
 };
 
-STATIC MP_DEFINE_CONST_DICT(t547_locals_dict, t547_locals_dict_table);
+static MP_DEFINE_CONST_DICT(t547_locals_dict, t547_locals_dict_table);
 
-STATIC void t547_print(const mp_print_t *print, mp_obj_t self_in, mp_print_kind_t kind) {
+static void t547_print(const mp_print_t *print, mp_obj_t self_in, mp_print_kind_t kind) {
 	(void) kind;
 	// t547_obj_t *self = MP_OBJ_TO_PTR(self_in);
 	mp_printf(print, "<t547>");
 }
 
-const mp_obj_type_t t547_type = {
-	{&mp_type_type},
-	.name = MP_QSTR_t547,
-	.print = t547_print,
-	.make_new = t547_make_new,
-	.locals_dict = (mp_obj_dict_t *) &t547_locals_dict,
-};
+static MP_DEFINE_CONST_OBJ_TYPE(
+	t547_type, MP_QSTR_t547, MP_TYPE_FLAG_NONE,
+	print, t547_print,
+	make_new, t547_make_new,
+	locals_dict, &t547_locals_dict
+);
 
 mp_obj_t t547_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *all_args) {
 	enum {
@@ -993,28 +1029,25 @@ mp_obj_t t547_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, co
 		{MP_QSTR_temp, MP_ARG_INT, {.u_int = 22}},
 	};
 
-	const static int fb_size = EPD_WIDTH / 2 * EPD_HEIGHT;
+	static const int fb_size = EPD_WIDTH / 2 * EPD_HEIGHT;
 
 	mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
 	mp_arg_parse_all_kw_array(n_args, n_kw, all_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
 
-	mp_arg_check_num(n_args, n_kw, 0, 0, false);
-	t547_obj_t *self = m_new_obj(t547_obj_t);
+	t547_obj_t *self = mp_obj_malloc_with_finaliser(t547_obj_t, type);
 	self->conversion_lut = NULL;
-	self->base.type = &t547_type;
+	self->panel_known = false;
 
 	self->back_fb = m_malloc(fb_size);
  	self->front_fb = m_malloc(fb_size);
 	self->difference_fb = m_malloc(2 * fb_size);
   	self->dirty_lines = m_malloc(EPD_HEIGHT * sizeof(bool));
-	self->lut_table = m_malloc(1 << 16);
 
 	if (
 		self->back_fb == NULL  		||
 		self->front_fb == NULL  	||
 		self->difference_fb == NULL ||
-		self->dirty_lines == NULL  	||
-		self->lut_table == NULL) {
+		self->dirty_lines == NULL) {
 		mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("out of memory"));
 	}
 
@@ -1029,13 +1062,13 @@ mp_obj_t t547_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, co
 	return MP_OBJ_FROM_PTR(self);
 }
 
-STATIC const mp_rom_map_elem_t t547_module_globals_table[] = {
+static const mp_rom_map_elem_t t547_module_globals_table[] = {
 	{MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_t547)},
 	{MP_ROM_QSTR(MP_QSTR_T547), (mp_obj_t) &t547_type},
 
 };
 
-STATIC MP_DEFINE_CONST_DICT(t547_module_globals, t547_module_globals_table);
+static MP_DEFINE_CONST_DICT(t547_module_globals, t547_module_globals_table);
 
 const mp_obj_module_t t547_user_cmodule = {
 	.base = {&mp_type_module},

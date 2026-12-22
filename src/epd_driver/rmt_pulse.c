@@ -1,75 +1,81 @@
 #include "rmt_pulse.h"
-#include "driver/rmt.h"
-#include "esp_system.h"
 
-static intr_handle_t gRMT_intr_handle = NULL;
+#include "driver/rmt_tx.h"
 
-// the RMT channel configuration object
-static rmt_config_t row_rmt_config;
+static rmt_channel_handle_t pulse_channel;
+static rmt_encoder_handle_t pulse_encoder;
+static rmt_symbol_word_t pulse_symbol;
+static volatile bool pulse_done = true;
 
-// keep track of wether the current pulse is ongoing
-volatile bool rmt_tx_done = true;
-
-/**
- * Remote peripheral interrupt. Used to signal when transmission is done.
- */
-static void IRAM_ATTR rmt_interrupt_handler(void *arg) {
-  rmt_tx_done = true;
-  RMT.int_clr.val = RMT.int_st.val;
+static bool IRAM_ATTR pulse_finished(rmt_channel_handle_t channel,
+                                     const rmt_tx_done_event_data_t *event,
+                                     void *context) {
+  pulse_done = true;
+  return false;
 }
 
-void rmt_pulse_init(gpio_num_t pin) {
+esp_err_t rmt_pulse_init(gpio_num_t pin) {
+  const rmt_tx_channel_config_t config = {
+    .gpio_num = pin,
+    .clk_src = RMT_CLK_SRC_APB,
+    .resolution_hz = 10000000,
+    .mem_block_symbols = 64,
+    .trans_queue_depth = 1,
+    .intr_priority = 3,
+  };
+  esp_err_t err = rmt_new_tx_channel(&config, &pulse_channel);
+  if (err != ESP_OK) {
+    return err;
+  }
 
-  row_rmt_config.rmt_mode = RMT_MODE_TX;
-  // currently hardcoded: use channel 0
-  row_rmt_config.channel = RMT_CHANNEL_1;
+  const rmt_copy_encoder_config_t encoder_config = {};
+  err = rmt_new_copy_encoder(&encoder_config, &pulse_encoder);
+  if (err == ESP_OK) {
+    const rmt_tx_event_callbacks_t callbacks = {.on_trans_done = pulse_finished};
+    err = rmt_tx_register_event_callbacks(pulse_channel, &callbacks, NULL);
+  }
+  if (err == ESP_OK) {
+    err = rmt_enable(pulse_channel);
+  }
+  if (err != ESP_OK) {
+    if (pulse_encoder != NULL) {
+      rmt_del_encoder(pulse_encoder);
+      pulse_encoder = NULL;
+    }
+    rmt_del_channel(pulse_channel);
+    pulse_channel = NULL;
+  }
 
-  row_rmt_config.gpio_num = pin;
-  row_rmt_config.mem_block_num = 2;
+  return err;
+}
 
-  // Divide 80MHz APB Clock by 8 -> .1us resolution delay
-  row_rmt_config.clk_div = 8;
-
-  row_rmt_config.tx_config.loop_en = false;
-  row_rmt_config.tx_config.carrier_en = false;
-  row_rmt_config.tx_config.carrier_level = RMT_CARRIER_LEVEL_LOW;
-  row_rmt_config.tx_config.idle_level = RMT_IDLE_LEVEL_LOW;
-  row_rmt_config.tx_config.idle_output_en = true;
-
-  #if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(4, 2, 0) && ESP_IDF_VERSION > ESP_IDF_VERSION_VAL(4, 0, 2)
-    #error "This driver is not compatible with IDF version 4.1.\nPlease use 4.0 or >= 4.2!"
-  #endif
-  esp_intr_alloc(ETS_RMT_INTR_SOURCE, ESP_INTR_FLAG_LEVEL3,
-                 rmt_interrupt_handler, 0, &gRMT_intr_handle);
-
-  rmt_config(&row_rmt_config);
-  rmt_set_tx_intr_en(row_rmt_config.channel, true);
+void rmt_pulse_deinit(void) {
+  rmt_disable(pulse_channel);
+  rmt_del_encoder(pulse_encoder);
+  rmt_del_channel(pulse_channel);
+  pulse_encoder = NULL;
+  pulse_channel = NULL;
+  pulse_done = true;
 }
 
 void IRAM_ATTR pulse_ckv_ticks(uint16_t high_time_ticks,
-                               uint16_t low_time_ticks, bool wait) {
-  while (!rmt_tx_done) {
-  };
-  volatile rmt_item32_t *rmt_mem_ptr =
-      &(RMTMEM.chan[row_rmt_config.channel].data32[0]);
-  if (high_time_ticks > 0) {
-    rmt_mem_ptr->level0 = 1;
-    rmt_mem_ptr->duration0 = high_time_ticks;
-    rmt_mem_ptr->level1 = 0;
-    rmt_mem_ptr->duration1 = low_time_ticks;
-  } else {
-    rmt_mem_ptr->level0 = 1;
-    rmt_mem_ptr->duration0 = low_time_ticks;
-    rmt_mem_ptr->level1 = 0;
-    rmt_mem_ptr->duration1 = 0;
+                              uint16_t low_time_ticks, bool wait) {
+  while (!pulse_done) {
   }
-  RMTMEM.chan[row_rmt_config.channel].data32[1].val = 0;
-  rmt_tx_done = false;
-  RMT.conf_ch[row_rmt_config.channel].conf1.mem_rd_rst = 1;
-  RMT.conf_ch[row_rmt_config.channel].conf1.mem_owner = RMT_MEM_OWNER_TX;
-  RMT.conf_ch[row_rmt_config.channel].conf1.tx_start = 1;
-  while (wait && !rmt_tx_done) {
+
+  // A zero high time requests a single high pulse of low_time_ticks.
+  pulse_symbol = (rmt_symbol_word_t) {
+    .level0 = 1,
+    .duration0 = high_time_ticks ? high_time_ticks : low_time_ticks,
+    .level1 = 0,
+    .duration1 = high_time_ticks ? low_time_ticks : 0,
   };
+  const rmt_transmit_config_t tx_config = {0};
+  pulse_done = false;
+  ESP_ERROR_CHECK(rmt_transmit(pulse_channel, pulse_encoder, &pulse_symbol,
+                               sizeof(pulse_symbol), &tx_config));
+  while (wait && !pulse_done) {
+  }
 }
 
 void IRAM_ATTR pulse_ckv_us(uint16_t high_time_us, uint16_t low_time_us,
@@ -77,4 +83,6 @@ void IRAM_ATTR pulse_ckv_us(uint16_t high_time_us, uint16_t low_time_us,
   pulse_ckv_ticks(10 * high_time_us, 10 * low_time_us, wait);
 }
 
-bool IRAM_ATTR rmt_busy() { return !rmt_tx_done; }
+bool IRAM_ATTR rmt_busy(void) {
+  return !pulse_done;
+}

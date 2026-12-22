@@ -1,85 +1,24 @@
-/**
- * @file "epd_highlevel.h"
- * @brief High-level API for drawing to e-paper displays.
- *
- * The functions in this library provide a simple way to manage updates of e-paper display.
- * To use it, follow the steps below:
- *
- * 1. First, we declare a global object that manages the display state.
- *
- * 		EpdiyHighlevelState hl;
- *
- * 2. Then, the driver and framebuffers must be initialized.
- *
- * 		epd_init(EPD_LUT_1K);
- * 		hl = epd_hl_init(EPD_BUILTIN_WAVEFORM);
- *
- * 3. Now, we can draw to the allocated framebuffer,
- *    using the draw and text functions defined in `epd_driver.h`.
- *    This will not yet update the display, but only its representation in memory.
- *
- * 		// A reference to the framebuffer
- * 		uint8_t* fb = epd_hl_get_framebuffer(&hl);
- *
- * 		// draw a black rectangle
- * 		EpdRect some_rect = {
- * 			.x = 100,
- * 			.y = 100,
- * 			.width = 100,
- * 			.height = 100
- * 		};
- * 		epd_fill_rect(some_rect, 0x0, fb);
- *
- * 		// write a message
- * 		int cursor_x = 100;
- * 		int cursor_y = 300;
- * 		epd_write_default(&FiraSans, "Hello, World!", &cursor_x, &cursor_y, fb);
- *
- * 		// finally, update the display!
- * 		int temperature = 25;
- * 		epd_poweron();
- * 		EpdDrawError err = epd_hl_update_screen(&hl, MODE_GC16, temperature);
- * 		epd_poweroff();
- *
- * 	That's it! For many application, this will be enough.
- * 	For special applications and requirements, have a
- * 	closer look at the `epd_driver.h` header.
- *
- *  Colors
- *  ======
- *
- *  Since most displays only support 16 colors, we're only using the upper 4 bits (nibble) of a byte to detect the color.
- *
- * 		char pixel_color = color & 0xF0;
- *
- *  So keep in mind, when passing a color to any function, to always set the upper 4 bits, otherwise the color would be black.
- *
- *  Possible colors are `0xF0` (white) through `0x80` (median gray) til `0x00` (black).
- */
+#pragma once
 
+/**
+ * @file epd_highlevel.h
+ * @brief Framebuffer updates for the T547 display object.
+ *
+ * The T547 constructor allocates the framebuffers and selects a waveform.
+ * Use epd_init() to initialize the hardware, draw into the front framebuffer,
+ * and call epd_poweron() before updating the panel. The first update clears
+ * the panel to white when its previous contents are unknown.
+ *
+ * Drawing colors use the upper four bits of an 8-bit grayscale value.
+ */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#pragma once
-
 #include "t547.h"
 #include "epd_driver.h"
 #include <stdint.h>
-
-/**
- * Initialize a state object.
- * This allocates two framebuffers and an update buffer for
- * the display in the external PSRAM.
- * In order to keep things simple, a chip reset is triggered if this fails.
- *
- * @param self: A reference to the `t547_obj_t` object.
- * @param waveform: The waveform to use for updates.
- * 		If you did not create your own, this will be `EPD_BUILTIN_WAVEFORM`.
- * @returns An initialized state object.
- */
-void epd_hl_init(t547_obj_t *self, const EpdWaveform* waveform);
 
 /// Get a reference to the front framebuffer.
 /// Use this to draw on the framebuffer before updating the screen with `epd_hl_update_screen()`.
@@ -96,7 +35,7 @@ uint8_t* epd_hl_get_framebuffer(t547_obj_t *self);
  * 		previous display state are determined by the driver and must not be supplied here.
  * 		In most cases, one of `MODE_GC16` and `MODE_GL16` should be used.
  * @param temperature: Environmental temperature of the display in °C.
- * @returns `EPD_DRAW_SUCCESS` on sucess, a combination of error flags otherwise.
+ * @returns `EPD_DRAW_SUCCESS` on success, a combination of error flags otherwise.
  */
 enum EpdDrawError epd_hl_update_screen(t547_obj_t *self, enum EpdDrawMode mode, int temperature);
 
@@ -110,7 +49,7 @@ enum EpdDrawError epd_hl_update_screen(t547_obj_t *self, enum EpdDrawMode mode, 
  * @param mode: See `epd_hl_update_screen()`.
  * @param temperature: Environmental temperature of the display in °C.
  * @param area: Area of the screen to update.
- * @returns `EPD_DRAW_SUCCESS` on sucess, a combination of error flags otherwise.
+ * @returns `EPD_DRAW_SUCCESS` on success, a combination of error flags otherwise.
  */
 enum EpdDrawError epd_hl_update_area(t547_obj_t *self, enum EpdDrawMode mode, int temperature, EpdRect area);
 
@@ -122,10 +61,9 @@ enum EpdDrawError epd_hl_update_area(t547_obj_t *self, enum EpdDrawMode mode, in
 void epd_hl_set_all_white(t547_obj_t *self);
 
 /**
- * Bring the display to a fully white state and get rid of any
- * remaining artifacts.
+ * Flash the powered panel to white and reset both framebuffers.
  */
-void epd_fullclear(t547_obj_t *self, int temperature);
+void epd_fullclear(t547_obj_t *self);
 
 #ifdef __cplusplus
 }

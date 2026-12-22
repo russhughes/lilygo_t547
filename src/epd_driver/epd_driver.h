@@ -225,12 +225,12 @@ void epd_clear_area(EpdRect area);
  *
  * @param area: The area to clear.
  * @param cycles: The number of black-to-white clear cycles.
- * @param cycle_time: Length of a cycle. Default: 50 (us).
+ * @param cycle_time: Row pulse duration in microseconds. epd_clear_area() uses 12.
  */
 void epd_clear_area_cycles(EpdRect area, int cycles, int cycle_time);
 
 /**
- * @returns Rectancle representing the whole screen area.
+ * @returns Rectangle representing the whole screen area.
  */
 EpdRect epd_full_screen();
 
@@ -375,34 +375,32 @@ void epd_fill_triangle(int x0, int y0, int x1, int y1, int x2, int y2,
  *
  * @param area: The area to darken / lighten.
  * @param time: The time in us to apply voltage to each pixel.
- * @param color: 1: lighten, 0: darken.
+ * @param color: Drive code. 0 darkens, 1 lightens, 2 applies no drive,
+ *               and 3 uses the raw two-bit pattern 11.
  */
 void epd_push_pixels(EpdRect area, short time, int color);
 
 /**
- * Base function for drawing an image on the screen.
- * If It is very customizable, and the documentation below should be studied carefully.
- * For simple applications, use the epdiy highlevel api in "epd_higlevel.h".
+ * Draw an image with explicit waveform, packing, and crop settings.
+ * Use the helpers in "epd_highlevel.h" for framebuffer updates.
  *
  * @param area: The area of the screen to draw to.
  *      This can be imagined as shifting the origin of the frame buffer.
  * @param data: A full framebuffer of display data.
  *      It's structure depends on the chosen `mode`.
- * @param crop_to: Only draw a part of the frame buffer.
- *      Set to `epd_full_screen()` to draw the full buffer.
+ * @param crop_to: Crop rectangle. Use zero width and height to draw the full buffer.
  * @param mode: Specifies the Waveform used, the framebuffer format
  *      and additional information, like if the display is cleared.
- * @param temperature: The temperature of the display in °C.
- *      Currently, this is unused by the default waveforms at can be
- *      set to room temperature, e.g. 20-25°C.
+ * @param temperature: Display temperature in °C, used to select the waveform's
+ *      temperature range.
  * @param drawn_lines: If not NULL, an array of at least the height of the
  *      image. Every line where the corresponding value in `lines` is `false` will be
  *      skipped.
  * @param waveform: The waveform information to use for drawing.
  *      If you don't have special waveforms, use `EPD_BUILTIN_WAVEFORM`.
- * @returns `EPD_DRAW_SUCCESS` on sucess, a combination of error flags otherwise.
+ * @returns `EPD_DRAW_SUCCESS` on success, a combination of error flags otherwise.
  */
-enum EpdDrawError IRAM_ATTR epd_draw_base(EpdRect area,
+enum EpdDrawError epd_draw_base(EpdRect area,
                             const uint8_t *data,
                             EpdRect crop_to,
                             enum EpdDrawMode mode,
