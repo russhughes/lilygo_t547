@@ -1,87 +1,157 @@
 # Lilygo T5 4.7 E-Paper display driver for MicroPython based on the epdiy ESP32 driver (https://github.com/vroland/epdiy)
 
-This a not ready for production use and I do not plan to continue development.
+This driver targets the original LilyGO T5 4.7 with an ESP32, 16 MB flash,
+and PSRAM. The panel is 960 × 540 pixels.
 
-##  Caveats
+## Hardware and firmware requirements
 
-- Mostly it works sometimes... mostly... mostly sometimes.
-- Crashes occasionally on startup or creates a "fuzzy" display.
 - To save IRAM space Bluetooth is not supported.
-- I2S  is used to communicate with the display so, I2S is not availabe from MicroPython.
+- The panel uses I2S, so this firmware disables `machine.I2S`.
 - The driver uses several large framebuffers (front, back, difference) and requires SPIRAM.
 
-## Features
-- Graphics primitives
-- Selective updating of the display
-- Writing text converted from True Type fonts
-- Drawing text using Hershey vector fonts
-- Drawing JPG's using the TJpgDec - Tiny JPEG Decompressor from http://elm-chan.org/fsw/tjpgd/00index.html
+## Firmware
 
+Build from the MicroPython **v1.29.0** tag with ESP-IDF **v5.5.2**.
+[MicroPython ESP32 build prerequisites](https://github.com/micropython/micropython/blob/v1.29.0/ports/esp32/README.md#building-the-firmware)
+
+With ESP-IDF activated, set `T547_DIR` to the absolute path to this repository.
+Run the following from the root of the MicroPython source tree.
+
+```sh
+make -C mpy-cross
+make -C ports/esp32 BOARD_DIR="$T547_DIR/boards/LILYGO_T5_47" submodules
+cd ports/esp32
+idf.py -D MICROPY_BOARD=LILYGO_T5_47 \
+    -D MICROPY_BOARD_DIR="$T547_DIR/boards/LILYGO_T5_47" \
+    -D USER_C_MODULES="$T547_DIR/src/micropython.cmake" -B build-t547 build
+```
+
+### Flashing
+
+For an upgrade that keeps the original 16 MB partition layout, flash the
+bootloader, partition table, and application separately. This preserves the
+filesystem and NVS partitions. From the ESP32 port directory, run the following
+with the board’s serial port in place of `/dev/ttyACM0`.
+
+```sh
+cd build-t547
+python -m esptool --chip esp32 --port /dev/ttyACM0 --baud 460800 write_flash @flash_args
+```
+
+For a fresh installation, the combined [firmware image](firmware/firmware.bin)
+can be flashed at `0x1000`. Its padding covers the NVS region.
+[esptool flash-writing reference](https://docs.espressif.com/projects/esptool/en/release-v4/esp32/esptool/basic-commands.html#write-binary-data-to-flash-write-flash)
+
+### Upgrading Python files
+
+If an existing `.mpy` file fails to import, rebuild it from its Python source
+with the `mpy-cross` built from MicroPython v1.29.0. For example, use
+[logo.py](examples/logo.py) to rebuild `logo.mpy` for the bitmap demo.
+
+## Quick start
+
+```python
+import t547
+
+display = t547.T547()
+display.init()
+try:
+    display.power(True)
+    display.fill_rect(40, 40, 200, 100, 0)
+    result = display.show()
+    if result:
+        raise RuntimeError("display update failed", result)
+finally:
+    display.deinit()
+```
+
+Drawing calls write to the front framebuffer. Call `show()` to refresh the panel.
+For drawing colors, use integers from 0 (black) through 255 (white). The panel
+uses the upper four bits for 16 shades of gray.
 
 ## Examples
 
-See the examples folder for example programs and fonts.
+The firmware includes the [Hershey fonts](examples/hershey_fonts) and the
+[converted TrueType fonts](examples/truetype_fonts). The
+[Hello demo](examples/hello/hello.py) uses its own `hellofontlib` package. For
+a fresh setup, install `freetype-py` for the host Python used by
+`utils/font2bitmap.py`, put the MicroPython v1.29.0 `mpy-cross` on your
+`PATH`, and run these commands from the driver repository. The generator
+rebuilds the `hellofontlib` directory.
 
-## Methods
+```sh
+cd examples/hello/truetype-fonts
+bash make_hellofontlib
+cd ..
+mpremote connect /dev/ttyACM0 fs cp -r hellofontlib :
+mpremote connect /dev/ttyACM0 run hello.py
+```
+
+The demo runs continuously until interrupted.
+
+## API
+
+### `t547.T547(temp=22)`
+
+Allocate the framebuffers. `temp` is the temperature in °C used to select the
+refresh waveform. Call `init()` before using the panel.
 
 ### init()
 
-Initialize the ePaper display. This method must be called before any other method.
-
+Initialize the display hardware in landscape orientation, with panel power off.
+Only one instance can own the hardware at a time. The first powered `show()`
+flashes the panel to establish a white baseline unless `clear()` has already
+done so.
 
 ### deinit()
 
-deinitialize the ePaper display
+Power down the panel and release its hardware resources. A MicroPython soft
+reset also releases those resources. The panel retains its last image until
+the next clear or refresh.
 
 ### power(state)
 
-Enable or disable display power supply.
+Pass `True` to turn on panel power or `False` to turn it off.
 
- - state(bool): True to enable power, False to disable.
+### rotation(rotation)
 
-### rotation(state)
-
-Set display rotation.
-
-- rotation(int): ROT_LANDSCAPE, ROT_PORTRAIT, INVERTED_LANDSCAPE, INVERTED_PORTRAIT
+Set the orientation using `display.ROT_LANDSCAPE`, `display.ROT_PORTRAIT`,
+`display.INVERTED_LANDSCAPE`, or `display.INVERTED_PORTRAIT`.
 
 ### width()
 
-Return logical display width.
-
-- Returns (int): logical display width
+Return the current logical width in pixels, 960 in landscape or 540 in portrait.
 
 ### height()
 
-Return logical display height.
+Return the current logical height in pixels, 540 in landscape or 960 in portrait.
 
-- Returns (int): logical display height
+### push(time, color)
 
-### push(color, time)
+Send a pulse directly to the powered display. The next `show()` reestablishes
+the white baseline.
 
-Push pixel of given color directly to the display
-
-- color: Color to push to the display
-- time: pulse time in microseconds
+Use a pulse duration from 1 to 3276 microseconds and a drive code of
+`0` to darken, `1` to lighten, or `2` for no drive. Code `3` sends the
+raw two-bit pattern `11` to every pixel.
 
 ### clear()
 
-Clear the entire screen.
+Flash the entire screen to white and reset the framebuffer. If the panel was off,
+`clear()` powers it for the duration of the clear.
 
-### show({x, y, w, h})
+### show(), show(mode), show(mode, x, y, width, height)
 
-Display framebuffer or area of the framebuffer on the screen.
+Refresh the whole panel or a rectangle in the current orientation. Call
+`power(True)` before `show()`. The rectangle starts at `(x, y)` and its
+dimensions are in pixels.
 
-- draw_mode: The draw mode to use. (default: MODE_GC16)
-     - MODE_GC16: Go from any grayscale value to another with a flashing update.
-     - MODE_GL16: Go from any grayscale value to another with a non-flashing update.
+- `display.MODE_GL16` is the default and uses a non-flashing update waveform.
+- `display.MODE_GC16` uses a flashing update waveform.
 
-- x: X coordinate of the top left corner of the display area to show.
-- y: Y coordinate of the top left corner of the display area to show.
-- w: Width of the display area to show.
-- h: Height of the display area to show.
-
-- Returns (int): EpdDrawError Code
+A refresh returns `0` on success or a bitmask of
+[draw errors](src/epd_driver/epd_driver.h). The startup clear can still flash
+when using `MODE_GL16`.
 
 ### pixel(x, y, color)
 
@@ -89,7 +159,7 @@ Draw a pixel in the framebuffer.
 
 - x: Horizontal position in pixels.
 - y: Vertical position in pixels.
-- color: The gray value of the line (0-255);
+- color: Pixel color (0–255).
 
 ### hline(x, y, length, color)
 
@@ -98,7 +168,7 @@ Draw a horizontal line to the framebuffer.
 - x(int): Horizontal start position in pixels.
 - y(int): Vertical start position in pixels.
 - length(int): Length of the line in pixels.
-- color(int): The gray value of the line (0-255);
+- color(int): Grayscale color (0–255).
 
 ### vline(x, y, length, color)
 
@@ -107,45 +177,45 @@ Draw a vertical line to the framebuffer.
 - x(int): Horizontal start position in pixels.
 - y(int): Vertical start position in pixels.
 - length(int): Length of the line in pixels.
-- color(int): The gray value of the line (0-255);
+- color(int): Grayscale color (0–255).
 
 ### circle(x, y, radius, color)
 
-Draw a circle with given center and radius
+Draw a circle outline in the framebuffer.
 
 - x(int): Center-point x coordinate
 - y(int): Center-point y coordinate
 - radius(int): Radius of the circle in pixels
-- color(int): The gray value of the line (0-255);
+- color(int): Grayscale color (0–255).
 
-### fill_circle(x, y, radius, color )
+### fill_circle(x, y, radius, color)
 
-Draw a circle with fill with given center and radius
+Draw a filled circle in the framebuffer.
 
 - x: Center-point x coordinate
 - y: Center-point y coordinate
 - radius: Radius of the circle in pixels
-- color: The gray value of the line (0-255);
+- color: Grayscale color (0–255).
 
 ### rect(x, y, width, height, color)
 
-Draw a rectanle with no fill color
+Draw a rectangle outline in the framebuffer.
 
 - x(int): Top left corner x coordinate
 - y(int): Top left corner y coordinate
 - width(int): Width in pixels
 - height(int): Height in pixels
-- color(int): The gray value of the line (0-255);
+- color(int): Grayscale color (0–255).
 
 ### fill_rect(x, y, width, height, color)
 
-Draw a rectangle with fill color
+Draw a filled rectangle in the framebuffer.
 
 - x(int): Top left corner x coordinate
 - y(int): Top left corner y coordinate
 - width(int): Width in pixels
 - height(int): Height in pixels
-- color(int): The gray value of the line (0-255);
+- color(int): Grayscale color (0–255).
 
 ### line(x0, y0, x1, y1, color)
 
@@ -155,23 +225,11 @@ Draw a line from x0, y0 to x1, y1 with given color
 - y0(int): Start point y coordinate
 - x1(int): End point x coordinate
 - y1(int): End point y coordinate
-- color(int): The gray value of the line (0-255);
+- color(int): Grayscale color (0–255).
 
-### triangle(x0, y0, x1, y1, x2, y3, color)
+### triangle(x0, y0, x1, y1, x2, y2, color)
 
-Draw a triangle with no fill color
-
-- x0(int): Vertex #0 x coordinate
-- y0(int): Vertex #0 y coordinate
-- x1(int): Vertex #1 x coordinate
-- y1(int): Vertex #1 y coordinate
-- x2(int): Vertex #2 x coordinate
-- y2(int): Vertex #2 y coordinate
-- color: The grey value of the line (0-255);
-
-### fill_triangle(x0, y0, x1, y1, x2, y3, color)
-
-Draw a triangle with color fill
+Draw a triangle outline in the framebuffer.
 
 - x0(int): Vertex #0 x coordinate
 - y0(int): Vertex #0 y coordinate
@@ -179,70 +237,57 @@ Draw a triangle with color fill
 - y1(int): Vertex #1 y coordinate
 - x2(int): Vertex #2 x coordinate
 - y2(int): Vertex #2 y coordinate
-- color(int): The gray value of the line (0-255);
+- color: Grayscale color (0–255).
 
-### copy_bitmap(bitmnap, x, y, width, height)
+### fill_triangle(x0, y0, x1, y1, x2, y2, color)
 
-Copy bitmap to the framebuffer at location x, y
+Draw a filled triangle in the framebuffer.
 
-- bitmap: bitmap data (4 bits per pixel, 2 pixels per byte)
+- x0(int): Vertex #0 x coordinate
+- y0(int): Vertex #0 y coordinate
+- x1(int): Vertex #1 x coordinate
+- y1(int): Vertex #1 y coordinate
+- x2(int): Vertex #2 x coordinate
+- y2(int): Vertex #2 y coordinate
+- color(int): Grayscale color (0–255).
+
+### copy_bitmap(bitmap, x, y, width, height)
+
+Copy a packed grayscale bitmap to physical framebuffer coordinates `(x, y)` in
+the native landscape orientation. Each byte stores two 4-bit pixels, with the
+left pixel in the low nibble. Each row occupies `(width + 1) // 2` bytes.
+
 - x(int): Top left corner x coordinate
 - y(int): Top left corner y coordinate
 - width(int): Width in pixels
 - height(int): Height in pixels
 
-### write_len(font, s)
+### write_len(font, text)
 
-Returns the pixel width of the string if written using the specified font.
+Return the advance width in pixels for a string in a converted TrueType font.
 
-- font(font_module): Font module to use
-- s(string): String to use
+### write(font, text, x, y[, fg[, bg]])
 
-- Returns  (int): pixel width
+Draw text using a converted TrueType font module. `(x, y)` is the upper-left
+starting position. The default foreground is black and the default background
+is white. Use `display.TRANSPARENT` for either color to preserve the pixels it
+would otherwise cover.
 
-### write(font, string, x, y[, fg, bg])
+### draw_len(font, text[, scale])
 
-Write string to framebuffer using a converted true-type font module starting at x, y, optionally
-  using fg as foreground color and bg as background color. Transparancy for fg or bg can be specified
-  by using TRANSPARENT.
+Return the advance width in pixels for a Hershey vector font. Pass a string or
+an integer character code. The default scale is `1.0`.
 
-- font(font_module): Font module to use
-- string(string): String to write to framebuffer
-- x(int): Column to start writing left edge of character.
-- y(int): Row to start writing top edge of character.
-- fg(optinal int): color to use as forground color, or TRANSPARENT
-- bg(optinal int): color to use as background color, or TRANSPARENT
+### draw(font, text, x, y[, fg[, scale]])
 
-### draw_len(font, s)
+Draw text using a Hershey vector font module. Pass a string or an integer
+character code. `x` sets the horizontal start and `y` sets the vertical origin
+for the font’s strokes. The default foreground is black and the default scale
+is `1.0`.
 
-Returns the pixel width of the string if written using the specified hershey font.
+### jpg(filename, x, y[, mode])
 
-- font(hershey_module): Hershey font module to use
-- s(string): String to draw
-
-- Returns  (int): pixel width
-
-### draw(font, string, x, y[, fg])
-
-Draw string to framebuffer using a Hershey font module starting at x, y, optionally using fg as foreground color.
-
-- font(hershey_module): Hershey Font module to use
-- string(string): String to draw to framebuffer
-- x(int): Column to start writing left edge of character.
-- y(int): Row to start writing bottom edge of character.
-- fg(optinal int): color to use as forground color.
-
-### jpg(filename, x ,y [, mode])
-
-Draw jpg from a file at x, y using FAST mode or SLOW mode
-
-- filename(ste): Filename of the jpg file
-- x(int): Beginning column for the left edge of the jpg
-- y(int): Beginning Row for the top eddge of the jpg
-- mode(int): FAST or SLOW mode,
-
-  FAST mode is the default and requires memory to be allocated equal
-  to the uncompressed size of the jpg bitmap + 3800 bytes.
-
-  SLOW mode will draw the image a piece at a time using the Minimum Coded Unit (MCU, typically a
-  multiple of 8x8) of the image and requires memory to be allocated for the uncompressed bitmap size of the Minimum Coded Unit + 3800 bytes.
+Decode a JPEG file to grayscale in the framebuffer at the upper-left
+position `(x, y)`. Call `show()` to display it. Both `display.FAST` (the
+default) and `display.SLOW` decode block by block using a 3,800-byte working
+buffer. [TJpgDec decoder](https://elm-chan.org/fsw/tjpgd/00index.html)

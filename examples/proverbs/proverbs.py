@@ -24,7 +24,7 @@ def main():
 
     # initialize display
     display = t547.T547()
-    display.init(display.LUT_64K | display.FEED_QUEUE_32)
+    display.init()
     display.power(True)
 
     line_height = font.HEIGHT+8
