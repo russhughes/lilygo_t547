@@ -1,7 +1,21 @@
-# Lilygo T5 4.7 E-Paper display driver for MicroPython based on the epdiy ESP32 driver (https://github.com/vroland/epdiy)
+# Lilygo T5 4.7 E-Paper display driver for MicroPython
+
+![Mini Mahjong opening screen on the LilyGO T5 4.7](examples/mahjong/board.png)
+
+*Now with 100% more Mahjong!*
 
 This driver targets the original LilyGO T5 4.7 with an ESP32, 16 MB flash,
-and PSRAM. The panel is 960 × 540 pixels.
+PSRAM and a 960 × 540 e-paper panel.
+
+**Driver credit and license.** Both firmware images use [epdiy](https://github.com/vroland/epdiy)
+by Valentin Roland and contributors, modified by Russ Hughes for the T547
+and MicroPython. The library and its use are covered by the
+[GNU LGPL v3](src/epd_driver/LICENSE), which incorporates [GNU GPL v3](LICENSES/GPL-3.0.txt).
+See the [dated changes](src/epd_driver/README.md) and
+[firmware sources and relinking instructions](firmware/README.md).
+
+The original Mini Mahjong code and artwork are [MIT licensed](examples/mahjong/LICENSE).
+See [component licenses](LICENSE.md) for the scope and third-party credits.
 
 ## Hardware and firmware requirements
 
@@ -11,7 +25,15 @@ and PSRAM. The panel is 960 × 540 pixels.
 
 ## Firmware
 
-Build from the MicroPython **v1.29.0** tag with ESP-IDF **v5.5.2**.
+The standard [firmware.bin](firmware/firmware.bin) boots into MicroPython
+with the [L58Touch driver](examples/mahjong/l58_touch.py) built in.
+The dedicated [mahjong.bin](firmware/mahjong.bin) starts Mini Mahjong on
+power-up with the game, artwork and touch driver built in. See the
+[Mahjong installation and upgrade instructions](examples/mahjong/README.md#dedicated-mahjong-firmware).
+
+To rebuild either packaged image, follow the [release instructions](firmware/README.md).
+The commands below build the development driver, including experimental
+region updates, from MicroPython **v1.29.0** with ESP-IDF **v5.5.2**.
 [MicroPython ESP32 build prerequisites](https://github.com/micropython/micropython/blob/v1.29.0/ports/esp32/README.md#building-the-firmware)
 
 With ESP-IDF activated, set `T547_DIR` to the absolute path to this repository.
@@ -68,6 +90,29 @@ finally:
 Drawing calls write to the front framebuffer. Call `show()` to refresh the panel.
 For drawing colors, use integers from 0 (black) through 255 (white). The panel
 uses the upper four bits for 16 shades of gray.
+
+### Touch input
+
+On the original ESP32 T5 4.7, import `L58Touch` directly from the firmware.
+This example prints single-finger releases in landscape coordinates.
+
+```python
+from machine import Pin, SoftI2C
+from l58_touch import L58Touch
+from time import sleep_ms
+
+touch = L58Touch(SoftI2C(scl=Pin(14), sda=Pin(15)), 0x5A)
+while True:
+    count = touch.scan_point()
+    for _ in range(count):
+        finger, x, y, weight, status = touch.get_point()
+        if count == 1 and status == 0:
+            print(x, 539 - y)
+    sleep_ms(15)
+```
+
+Press Ctrl-C to stop. If you previously copied `l58_touch.py` onto the
+device, that file may take precedence over the built-in module.
 
 ## Examples
 
@@ -154,6 +199,51 @@ dimensions are in pixels.
 A refresh returns `0` on success or a bitmask of
 [draw errors](src/epd_driver/epd_driver.h). The startup clear can still flash
 when using `MODE_GL16`.
+
+### show_regions(regions)
+
+The standard image uses the earlier driver because missing pixels were
+reported on an experimental build. The dedicated Mahjong image includes
+this method and uses separate updates by default. Check
+`hasattr(display, "show_regions")` before use.
+
+Refresh several areas in **one GL16 waveform sequence**. This is useful when
+a single action changes distant parts of the screen, such as a game tile
+and a score. Call `power(True)` first, as for `show()`.
+
+```python
+# Start from a known white screen.
+display.fill_rect(0, 0, display.width(), display.height(), 255)
+display.show()
+
+# Draw three bars in memory. Show only the outer two together.
+left = (100, 220, 80, 100)
+middle = (440, 220, 80, 100)
+right = (780, 220, 80, 100)
+for x, y, w, h in (left, middle, right):
+    display.fill_rect(x, y, w, h, 0)
+result = display.show_regions([left, right])
+# The middle bar is still pending until explicitly refreshed.
+if result == 0:
+    display.show(display.MODE_GL16, *middle)
+```
+
+Pass a list or tuple of `(x, y, width, height)` lists or tuples, using
+integer pixel coordinates in the current orientation. Rectangles may
+overlap. Each must have positive dimensions and fit entirely on the
+display. Invalid bounds raise `ValueError` before any refresh starts.
+The return value follows `show()`. An empty list returns zero immediately.
+The first nonempty update can still clear the panel to establish a baseline.
+
+E-paper moves pigment over a series of phases. Even a transition from a
+gray shade to itself can apply pulses. The driver marks gaps and unchanged
+pixels in its existing difference buffer and sends a no-drive command for
+them in every phase. Only the requested pixels are committed to the back
+buffer after a successful update. Use `show()` for a flashing GC16 refresh.
+
+The [Mahjong example](examples/mahjong/README.md) uses separate calls by
+default. Use `play.run(batched=True)` to try this experimental method on
+supported firmware.
 
 ### pixel(x, y, color)
 
