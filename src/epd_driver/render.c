@@ -31,8 +31,20 @@ static OutputParams feed_params;
 static TaskHandle_t fetch_task;
 static TaskHandle_t feed_task;
 
+// Called in the ESP timer task. A notification also works if the timer
+// expires before the feed task has started waiting.
+static void wake_feed_task(void *arg)
+{
+  xTaskNotifyGive((TaskHandle_t)arg);
+}
+
 static void release_render_tasks(void)
 {
+  if (feed_params.frame_timer != NULL)
+  {
+    // Rendering is synchronous, so the one-shot is idle at teardown.
+    esp_timer_delete(feed_params.frame_timer);
+  }
   if (fetch_task != NULL)
     vTaskDelete(fetch_task);
   if (feed_task != NULL)
@@ -313,8 +325,20 @@ void epd_init(t547_obj_t *self, enum EpdInitOptions options)
     mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("cannot allocate display tasks"));
   }
 
+  const esp_timer_create_args_t timer_args = {
+      .callback = wake_feed_task,
+      .arg = feed_task,
+      .name = "epd_frame",
+  };
+  esp_err_t err = esp_timer_create(&timer_args, &feed_params.frame_timer);
+  if (err != ESP_OK)
+  {
+    release_render_tasks();
+    mp_raise_msg_varg(&mp_type_RuntimeError, MP_ERROR_TEXT("frame timer init failed (%d)"), err);
+  }
+
   gpio_hold_dis(CKH); // Free CKH after deep sleep.
-  esp_err_t err = epd_base_init(EPD_WIDTH);
+  err = epd_base_init(EPD_WIDTH);
   if (err != ESP_OK)
   {
     release_render_tasks();

@@ -53,6 +53,10 @@ enum EpdDrawError epd_hl_update_screen(t547_obj_t *self, enum EpdDrawMode mode, 
  */
 enum EpdDrawError epd_hl_update_area(t547_obj_t *self, enum EpdDrawMode mode, int temperature, EpdRect area);
 
+/// Refresh only changed pixels in the union of the given rectangles in one
+/// GL16 sequence. Coordinates use the current orientation. Overlap is allowed.
+enum EpdDrawError epd_hl_update_regions(t547_obj_t *self, const EpdRect *areas, size_t count);
+
 /**
  * Reset the front framebuffer to a white state.
  *

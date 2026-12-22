@@ -1,5 +1,6 @@
 /**
- * High-level API implementation for epdiy.
+ * epdiy by Valentin Roland and contributors, GNU LGPL v3. Modified by
+ * Russ Hughes for T547 on 2025-04-12 and 2026-12-21. See epd_driver/README.md.
  */
 
 #include "py/runtime.h"
@@ -78,6 +79,32 @@ static void clear_panel(t547_obj_t *self)
   self->panel_known = true;
 }
 
+// Copy only requested pixels after a successful write. At odd boundaries
+// the other nibble of the same byte may still contain a pending change.
+static void commit_area(t547_obj_t *self, EpdRect area)
+{
+  for (int l = area.y; l < area.y + area.height; l++)
+  {
+    if (self->dirty_lines[l] > 0)
+    {
+      uint8_t *lfb = self->front_fb + EPD_WIDTH / 2 * l;
+      uint8_t *lbb = self->back_fb + EPD_WIDTH / 2 * l;
+
+      for (int x = area.x; x < area.x + area.width; x++)
+      {
+        if (x % 2)
+        {
+          *(lbb + x / 2) = (*(lfb + x / 2) & 0xF0) | (*(lbb + x / 2) & 0x0F);
+        }
+        else
+        {
+          *(lbb + x / 2) = (*(lfb + x / 2) & 0x0F) | (*(lbb + x / 2) & 0xF0);
+        }
+      }
+    }
+  }
+}
+
 enum EpdDrawError epd_hl_update_area(t547_obj_t *self, enum EpdDrawMode mode, int temperature, EpdRect area)
 {
   assert(self != NULL);
@@ -132,27 +159,94 @@ enum EpdDrawError epd_hl_update_area(t547_obj_t *self, enum EpdDrawMode mode, in
     return err;
   }
 
-  for (int l = diff_area.y; l < diff_area.y + diff_area.height; l++)
-  {
-    if (self->dirty_lines[l] > 0)
-    {
-      uint8_t *lfb = self->front_fb + EPD_WIDTH / 2 * l;
-      uint8_t *lbb = self->back_fb + EPD_WIDTH / 2 * l;
+  commit_area(self, diff_area);
+  return err;
+}
 
-      for (int x = diff_area.x; x < diff_area.x + diff_area.width; x++)
+// Store one transition byte per changed pixel in the existing difference
+// buffer. Initialize a row only on its first change, so overlapping regions
+// cannot erase each other. The outer crop limits transport, not which pixels
+// will receive drive pulses.
+static EpdRect prepare_regions(t547_obj_t *self, const EpdRect *areas, size_t count)
+{
+  int left = EPD_WIDTH, top = EPD_HEIGHT, right = 0, bottom = 0;
+  memset(self->dirty_lines, 0, EPD_HEIGHT * sizeof(bool));
+  for (size_t i = 0; i < count; ++i)
+  {
+    EpdRect a = areas[i];
+    EpdRect r = inverse_rotated_area(a.x, a.y, a.width, a.height);
+    for (int y = r.y; y < r.y + r.height; ++y)
+    {
+      int row = y * EPD_WIDTH;
+      uint8_t *diff = self->difference_fb + row;
+      for (int x = r.x; x < r.x + r.width; ++x)
       {
-        if (x % 2)
+        int offset = (row + x) / 2;
+        int shift = (x & 1) * 4;
+        uint8_t from = (self->back_fb[offset] >> shift) & 15;
+        uint8_t to = (self->front_fb[offset] >> shift) & 15;
+        if (from == to)
+          continue;
+
+        if (!self->dirty_lines[y])
         {
-          *(lbb + x / 2) = (*(lfb + x / 2) & 0xF0) | (*(lbb + x / 2) & 0x0F);
+          memset(diff, EPD_DIFF_SKIP, EPD_WIDTH);
+          self->dirty_lines[y] = true;
+          if (y < top)
+            top = y;
+          if (y >= bottom)
+            bottom = y + 1;
         }
-        else
-        {
-          *(lbb + x / 2) = (*(lfb + x / 2) & 0x0F) | (*(lbb + x / 2) & 0xF0);
-        }
+        diff[x] = (to << 4) | from;
+        if (x < left)
+          left = x;
+        if (x >= right)
+          right = x + 1;
       }
     }
   }
-  return err;
+  if (!right)
+    return (EpdRect){0};
+  return (EpdRect){left, top, right - left, bottom - top};
+}
+
+enum EpdDrawError epd_hl_update_regions(t547_obj_t *self, const EpdRect *areas, size_t count)
+{
+  if (!count)
+    return EPD_DRAW_SUCCESS;
+
+  // Validate the entire batch before even the startup clear. Subtraction
+  // avoids overflow for large positive coordinates supplied by the caller.
+  int width = epd_rotated_display_width();
+  int height = epd_rotated_display_height();
+  for (size_t i = 0; i < count; ++i)
+  {
+    EpdRect r = areas[i];
+    if (r.x < 0 || r.y < 0 || r.width <= 0 || r.height <= 0 ||
+        r.x > width - r.width || r.y > height - r.height)
+      return EPD_DRAW_INVALID_CROP;
+  }
+  if (!self->panel_known)
+    clear_panel(self);
+
+  EpdRect crop = prepare_regions(self, areas, count);
+  if (!crop.width)
+    return EPD_DRAW_SUCCESS;
+
+  enum EpdDrawError err = epd_draw_base(epd_full_screen(), self->difference_fb, crop,
+      MODE_GL16 | MODE_PACKING_1PPB_DIFFERENCE | MODE_SPARSE_DIFFERENCE,
+      self->temp, self->dirty_lines, self->waveform);
+  if (err != EPD_DRAW_SUCCESS)
+  {
+    self->panel_known = false;
+    return err;
+  }
+  for (size_t i = 0; i < count; ++i)
+  {
+    EpdRect r = areas[i];
+    commit_area(self, inverse_rotated_area(r.x, r.y, r.width, r.height));
+  }
+  return EPD_DRAW_SUCCESS;
 }
 
 void epd_hl_set_all_white(t547_obj_t *self)

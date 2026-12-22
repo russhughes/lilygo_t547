@@ -1,7 +1,7 @@
-//
-// Based on https://github.com/vroland/epdiy
-// licensed under the  GNU LESSER GENERAL PUBLIC LICENSE Version 3
-//
+// Based on https://github.com/vroland/epdiy by Valentin Roland and contributors.
+// Modified by Russ Hughes for MicroPython on the T547, 2025-04-12 and 2026-12-21.
+// GNU Lesser General Public License version 3. See epd_driver/LICENSE,
+// ../LICENSES/GPL-3.0.txt and epd_driver/README.md for the modification history.
 
 #include <string.h>
 #include <math.h>
@@ -192,6 +192,36 @@ static mp_obj_t t547_show(size_t n_args, const mp_obj_t *args) {
 	return mp_obj_new_int(epd_hl_update_area(self, draw_mode, self->temp, area));
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(t547_show_obj, 1, 6, t547_show);
+
+// @method show_regions(regions)
+// @desc Refresh a list of (x, y, width, height) rectangles in one GL16 sequence.
+static mp_obj_t t547_show_regions(mp_obj_t self_in, mp_obj_t regions) {
+	t547_obj_t *self = t547_require_init(self_in);
+	t547_require_power();
+	size_t count;
+	mp_obj_t *items;
+	mp_obj_get_array(regions, &count, &items);
+
+	// Keep common batches off the heap, without a fixed limit for larger lists.
+	EpdRect local[8];
+	EpdRect *areas = count <= MP_ARRAY_SIZE(local) ? local : m_new(EpdRect, count);
+	for (size_t i = 0; i < count; ++i) {
+		mp_obj_t *values;
+		mp_obj_get_array_fixed_n(items[i], 4, &values);
+		areas[i] = (EpdRect){mp_obj_get_int(values[0]), mp_obj_get_int(values[1]),
+		                     mp_obj_get_int(values[2]), mp_obj_get_int(values[3])};
+	}
+
+	enum EpdDrawError err = epd_hl_update_regions(self, areas, count);
+	if (areas != local) {
+		m_del(EpdRect, areas, count);
+	}
+	if (err == EPD_DRAW_INVALID_CROP) {
+		mp_raise_ValueError(MP_ERROR_TEXT("invalid display region"));
+	}
+	return mp_obj_new_int(err);
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(t547_show_regions_obj, t547_show_regions);
 
 // @method pixel(x, y, color)
 // @desc Draw a pixel in the framebuffer.
@@ -973,6 +1003,7 @@ static const mp_rom_map_elem_t t547_locals_dict_table[] = {
 	{MP_ROM_QSTR(MP_QSTR_push), MP_ROM_PTR(&t547_push_obj)},
 	{MP_ROM_QSTR(MP_QSTR_clear), MP_ROM_PTR(&t547_clear_obj)},
 	{MP_ROM_QSTR(MP_QSTR_show), MP_ROM_PTR(&t547_show_obj)},
+	{MP_ROM_QSTR(MP_QSTR_show_regions), MP_ROM_PTR(&t547_show_regions_obj)},
 	{MP_ROM_QSTR(MP_QSTR_pixel), MP_ROM_PTR(&t547_pixel_obj)},
 	{MP_ROM_QSTR(MP_QSTR_hline), MP_ROM_PTR(&t547_hline_obj)},
 	{MP_ROM_QSTR(MP_QSTR_vline), MP_ROM_PTR(&t547_vline_obj)},

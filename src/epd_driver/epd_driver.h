@@ -1,6 +1,7 @@
 /**
  * @file epd_driver.h
- * A driver library for drawing to an EPD.
+ * epdiy by Valentin Roland and contributors, GNU LGPL v3. Modified by
+ * Russ Hughes for T547 on 2025-04-12 and 2026-12-21. See README.md.
  */
 #ifdef __cplusplus
 extern "C" {
@@ -141,8 +142,8 @@ enum EpdDrawMode {
   /// must add a padding nibble per line.
   MODE_PACKING_2PPB = 0x80,
   /// A difference image with one pixel per byte.
-  /// The upper nibble marks the "from" color,
-  /// the lower nibble the "to" color.
+  /// The upper nibble marks the "to" color,
+  /// the lower nibble the "from" color.
   MODE_PACKING_1PPB_DIFFERENCE = 0x100,
   // reserver for 4PPB mode
 
@@ -153,6 +154,9 @@ enum EpdDrawMode {
   /// See `PREVIOUSLY_WHITE`.
   /// Draw on a black background
   PREVIOUSLY_BLACK = 0x400,
+
+  /// In a sparse difference image, EPD_DIFF_SKIP means no drive.
+  MODE_SPARSE_DIFFERENCE = 0x800,
 };
 
 /// The default draw mode (non-flashy refresh, whith previously white screen).

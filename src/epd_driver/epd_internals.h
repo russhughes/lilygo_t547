@@ -26,6 +26,10 @@
 /// Height of the display area in pixels.
 #define EPD_HEIGHT 540
 
+// White to white can never encode a changed pixel. Reserve it for gaps
+// in sparse difference images only.
+#define EPD_DIFF_SKIP 0xFF
+
 typedef struct {
   int phases;
   const uint8_t* luts;

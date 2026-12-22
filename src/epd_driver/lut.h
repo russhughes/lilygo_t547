@@ -1,6 +1,7 @@
 #pragma once
 
 #include "esp_attr.h"
+#include "esp_timer.h"
 #include <stdint.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -22,6 +23,8 @@ typedef struct {
   EpdRect crop_to;
   SemaphoreHandle_t done_smphr;
   SemaphoreHandle_t start_smphr;
+  // One-shot wakeup for the feed task between waveform phases.
+  esp_timer_handle_t frame_timer;
   EpdRect area;
   int frame;
   /// index of the waveform mode when using vendor waveforms.

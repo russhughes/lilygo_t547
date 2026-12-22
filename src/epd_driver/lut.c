@@ -50,11 +50,6 @@ static const uint32_t lut_1bpp_black[256] = {
     0x0050, 0x0045, 0x0044, 0x0041, 0x0040, 0x0015, 0x0014, 0x0011, 0x0010,
     0x0005, 0x0004, 0x0001, 0x0000};
 
-// Timestamp when the last frame draw was started.
-// This is used to enforce a minimum frame draw time, allowing
-// all pixels to set.
-static uint64_t last_frame_start = 0;
-
 int min(int x, int y) { return x < y ? x : y; }
 int max(int x, int y) { return x > y ? x : y; }
 
@@ -506,6 +501,13 @@ static enum EpdDrawError calculate_lut(OutputParams *params) {
               params->conversion_lut_size == (1 << 10))) {
     waveform_lut(params->waveform, params->conversion_lut,
                  params->waveform_index, params->waveform_range, params->frame);
+    if (mode & MODE_SPARSE_DIFFERENCE) {
+      // Force no drive in all four pixel positions, independently of the
+      // waveform's normal white-to-white transition for this phase.
+      for (int offset = 0; offset < 1024; offset += 256) {
+        params->conversion_lut[offset + EPD_DIFF_SKIP] = 0;
+      }
+    }
 
     // 1bit per pixel monochrome with only target color
   } else if (mode & MODE_PACKING_8PPB &&
@@ -529,6 +531,7 @@ static enum EpdDrawError calculate_lut(OutputParams *params) {
 }
 
 void IRAM_ATTR feed_display(OutputParams *params) {
+  int64_t next_frame_us = 0;
   while (true) {
     xSemaphoreTake(params->start_smphr, portMAX_DELAY);
 
@@ -576,14 +579,21 @@ void IRAM_ATTR feed_display(OutputParams *params) {
     line_start_x = min(max(line_start_x, 0), EPD_WIDTH);
     line_end_x = min(max(line_end_x, 0), EPD_WIDTH);
 
-    uint64_t now = esp_timer_get_time();
-    uint64_t diff = (now - last_frame_start) / 1000;
-    if (diff < MINIMUM_FRAME_TIME) {
-      vTaskDelay(MINIMUM_FRAME_TIME - diff);
+    // The remaining interval can be shorter than one FreeRTOS tick.
+    // Sleep until the deadline and recheck it before driving the panel.
+    int64_t now = esp_timer_get_time();
+    while (now < next_frame_us) {
+      if (esp_timer_start_once(params->frame_timer, next_frame_us - now) == ESP_OK) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      } else {
+        // Never wait for a notification if the timer couldn't be armed.
+        vTaskDelay(1);
+      }
+      now = esp_timer_get_time();
     }
-
-    last_frame_start = esp_timer_get_time();
-
+    // Anchor each interval to the actual start so a slow phase cannot
+    // shorten the following phase to catch up.
+    next_frame_us = now + MINIMUM_FRAME_TIME * 1000LL;
     epd_start_frame();
     for (int i = 0; i < EPD_HEIGHT; i++) {
       if (i < min_y || i >= max_y) {
